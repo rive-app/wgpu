@@ -2907,12 +2907,21 @@ impl BlockContext<'_> {
                 };
             };
 
+            // A workgroup variable holds its own declaration of an array or
+            // struct, which the loaded value is rebuilt from below.
+            let workgroup_type = self.workgroup_pointee(pointer);
             let (load_type_id, access_type_adjustment) = match wrapped_load {
                 Some(ref wrapped_load) => (
                     self.writer.std140_compat_uniform_types[&wrapped_load.r#type].type_id,
                     wrapped_load.access_type_adjustment,
                 ),
-                None => (result_type_id, access_type_adjustment),
+                None => match workgroup_type {
+                    Some(ty) => (
+                        self.writer.get_workgroup_type_id(ty),
+                        access_type_adjustment,
+                    ),
+                    None => (result_type_id, access_type_adjustment),
+                },
             };
 
             let load_id = match self.write_access_chain(pointer, block, access_type_adjustment)? {
@@ -2976,9 +2985,106 @@ impl BlockContext<'_> {
                     load_id,
                     block,
                 ),
-                None => Ok(load_id),
+                None => match workgroup_type {
+                    Some(ty) => {
+                        self.write_workgroup_conversion(ty, load_id, &mut Vec::new(), false, block)
+                    }
+                    None => Ok(load_id),
+                },
             }
         }
+    }
+
+    /// The array or struct type `pointer` points at, when that is in workgroup
+    /// memory, which declares it apart from the type of the value.
+    fn workgroup_pointee(
+        &mut self,
+        pointer: Handle<crate::Expression>,
+    ) -> Option<Handle<crate::Type>> {
+        match *self.fun_info[pointer].ty.inner_with(&self.ir_module.types) {
+            crate::TypeInner::Pointer {
+                base,
+                space: crate::AddressSpace::WorkGroup,
+            } if self.writer.get_workgroup_type_id(base)
+                != self.writer.get_handle_type_id(base) =>
+            {
+                Some(base)
+            }
+            _ => None,
+        }
+    }
+
+    /// Rebuilds the part of `value` at `path`, a `ty`, as workgroup memory's
+    /// declaration of that type, or back from it: SPIR-V has no conversion
+    /// between two declarations of one type before `OpCopyLogical` in 1.4.
+    /// Only what both declare alike is taken out of `value`, since SPIRV-Cross
+    /// writes no Metal for an array taken whole out of a struct with a layout.
+    /// That is six words for each scalar of an array copied whole.
+    fn write_workgroup_conversion(
+        &mut self,
+        ty: Handle<crate::Type>,
+        value: Word,
+        path: &mut Vec<Word>,
+        to_workgroup: bool,
+        block: &mut Block,
+    ) -> Result<Word, Error> {
+        let plain_id = self.writer.get_handle_type_id(ty);
+        let workgroup_id = self.writer.get_workgroup_type_id(ty);
+        if plain_id == workgroup_id {
+            if path.is_empty() {
+                return Ok(value);
+            }
+            // One instruction takes 255 indices.
+            if path.len() > 255 {
+                return Err(Error::FeatureNotImplemented(
+                    "copying a type nested over 255 levels deep to or from workgroup memory whole",
+                ));
+            }
+            let id = self.gen_id();
+            block
+                .body
+                .push(Instruction::composite_extract(plain_id, id, value, path));
+            return Ok(id);
+        }
+        let parts: Vec<Handle<crate::Type>> = match self.ir_module.types[ty].inner {
+            crate::TypeInner::Array { base, size, .. } => {
+                let crate::proc::IndexableLength::Known(length) =
+                    size.resolve(self.ir_module.to_ctx())?
+                else {
+                    unreachable!("only arrays of a known length are declared again")
+                };
+                // One instruction holds 65535 words, three of them not the
+                // elements. A struct has far fewer members.
+                if length > 0xFFFF - 3 {
+                    return Err(Error::FeatureNotImplemented(
+                        "copying an array of over 65532 elements to or from workgroup memory whole",
+                    ));
+                }
+                alloc::vec![base; length as usize]
+            }
+            crate::TypeInner::Struct { ref members, .. } => {
+                members.iter().map(|member| member.ty).collect()
+            }
+            _ => unreachable!("only arrays and structs are declared again"),
+        };
+        let mut part_ids = Vec::with_capacity(parts.len());
+        for (index, part) in parts.into_iter().enumerate() {
+            path.push(index as u32);
+            part_ids.push(self.write_workgroup_conversion(
+                part,
+                value,
+                path,
+                to_workgroup,
+                block,
+            )?);
+            path.pop();
+        }
+        let id = self.gen_id();
+        let type_id = if to_workgroup { workgroup_id } else { plain_id };
+        block
+            .body
+            .push(Instruction::composite_construct(type_id, id, &part_ids));
+        Ok(id)
     }
 
     /// The internal variable `base` spills to, made the first time, with
@@ -4005,7 +4111,16 @@ impl BlockContext<'_> {
                     self.writer.write_memory_barrier(flags, &mut block);
                 }
                 Statement::Store { pointer, value } => {
-                    let value_id = self.cached[value];
+                    let value_id = match self.workgroup_pointee(pointer) {
+                        Some(ty) => self.write_workgroup_conversion(
+                            ty,
+                            self.cached[value],
+                            &mut Vec::new(),
+                            true,
+                            &mut block,
+                        )?,
+                        None => self.cached[value],
+                    };
                     match self.write_access_chain(
                         pointer,
                         &mut block,

@@ -6,7 +6,7 @@ use spirv::Word;
 
 use super::{
     block::DebugInfoInner,
-    helpers::{contains_builtin, global_needs_wrapper, map_storage_class},
+    helpers::{contains_builtin, global_needs_wrapper, map_storage_class, workgroup_types},
     Block, BlockContext, CachedConstant, CachedExpressions, CooperativeType, DebugInfo,
     EntryPointContext, Error, Function, FunctionArgument, GlobalVariable, IdGenerator, Instruction,
     LocalImageType, LocalType, LocalVariable, LogicalLayout, LookupFunctionType, LookupType,
@@ -314,7 +314,9 @@ impl Writer {
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => {
                 let local = match lookup_ty {
-                    LookupType::Handle(_handle) => unreachable!("Handles are populated at start"),
+                    LookupType::Handle(_) | LookupType::WorkGroup(_) => {
+                        unreachable!("Handles are populated at start")
+                    }
                     LookupType::Local(local) => local,
                 };
 
@@ -328,6 +330,27 @@ impl Writer {
 
     pub(super) fn get_handle_type_id(&mut self, handle: Handle<crate::Type>) -> Word {
         self.get_type_id(LookupType::Handle(handle))
+    }
+
+    /// The type a workgroup variable holds `handle` as: its own declaration of
+    /// an array or struct, and the usual one of anything else.
+    pub(super) fn get_workgroup_type_id(&mut self, handle: Handle<crate::Type>) -> Word {
+        match self.lookup_type.get(&LookupType::WorkGroup(handle)) {
+            Some(&id) => id,
+            None => self.get_handle_type_id(handle),
+        }
+    }
+
+    /// The type a pointer of `class` to a `handle` points at.
+    fn get_pointee_type_id(
+        &mut self,
+        handle: Handle<crate::Type>,
+        class: spirv::StorageClass,
+    ) -> Word {
+        match class {
+            spirv::StorageClass::Workgroup => self.get_workgroup_type_id(handle),
+            _ => self.get_handle_type_id(handle),
+        }
     }
 
     pub(super) fn get_expression_lookup_type(&mut self, tr: &TypeResolution) -> LookupType {
@@ -358,7 +381,7 @@ impl Writer {
         base: Handle<crate::Type>,
         class: spirv::StorageClass,
     ) -> Word {
-        let base_id = self.get_handle_type_id(base);
+        let base_id = self.get_pointee_type_id(base, class);
         self.get_pointer_type_id(base_id, class)
     }
 
@@ -376,7 +399,10 @@ impl Writer {
         resolution: &TypeResolution,
         class: spirv::StorageClass,
     ) -> Word {
-        let resolution_type_id = self.get_expression_type_id(resolution);
+        let resolution_type_id = match *resolution {
+            TypeResolution::Handle(handle) => self.get_pointee_type_id(handle, class),
+            TypeResolution::Value(_) => self.get_expression_type_id(resolution),
+        };
         self.get_pointer_type_id(resolution_type_id, class)
     }
 
@@ -487,10 +513,10 @@ impl Writer {
                 LocalType::Cooperative(CooperativeType::from_inner(inner).unwrap())
             }
             crate::TypeInner::Pointer { base, space } => {
-                let base_type_id = self.get_handle_type_id(base);
+                let class = map_storage_class(space);
                 LocalType::Pointer {
-                    base: base_type_id,
-                    class: map_storage_class(space),
+                    base: self.get_pointee_type_id(base, class),
+                    class,
                 }
             }
             crate::TypeInner::ValuePointer {
@@ -2766,7 +2792,8 @@ impl Writer {
                 // variables in the `Uniform` and `StorageBuffer` address spaces
                 // get wrapped, and we're initializing `WorkGroup` variables.
                 let var_id = self.global_variables[handle].var_id;
-                let var_type_id = self.get_handle_type_id(var.ty);
+                let class = map_storage_class(var.space);
+                let var_type_id = self.get_pointee_type_id(var.ty, class);
                 let init_word = self.get_constant_null(var_type_id);
                 Instruction::store(var_id, init_word, None)
             })
@@ -3460,9 +3487,12 @@ impl Writer {
         };
 
         let init_word = match (global_variable.space, self.zero_initialize_workgroup_memory) {
-            (crate::AddressSpace::Private, _)
-            | (crate::AddressSpace::WorkGroup, super::ZeroInitializeWorkgroupMemoryMode::Native) => {
+            (crate::AddressSpace::Private, _) => {
                 init_word.or_else(|| Some(self.get_constant_null(inner_type_id)))
+            }
+            (crate::AddressSpace::WorkGroup, super::ZeroInitializeWorkgroupMemoryMode::Native) => {
+                let workgroup_type_id = self.get_workgroup_type_id(global_variable.ty);
+                init_word.or_else(|| Some(self.get_constant_null(workgroup_type_id)))
             }
             _ => init_word,
         };
@@ -3470,6 +3500,44 @@ impl Writer {
         Instruction::variable(pointer_type_id, id, class, init_word)
             .to_words(&mut self.logical_layout.declarations);
         Ok(id)
+    }
+
+    /// Declares the array or struct `handle` a second time for workgroup
+    /// memory, with none of the `ArrayStride`, `Offset` and `MatrixStride` the
+    /// first declaration carries. Vulkan forbids those in the `Workgroup`
+    /// storage class (`VUID-StandaloneSpirv-None-10684`) and requires them in a
+    /// buffer, and one Naga type can be in both. The types it is made of must
+    /// have been declared.
+    fn write_workgroup_type_declaration(
+        &mut self,
+        module: &crate::Module,
+        handle: Handle<crate::Type>,
+    ) -> Result<(), Error> {
+        let (id, instruction) = match module.types[handle].inner {
+            crate::TypeInner::Array { base, size, .. } => {
+                let element_id = self.get_workgroup_type_id(base);
+                // Workgroup memory holds no runtime sized array.
+                let crate::proc::IndexableLength::Known(length) = size.resolve(module.to_ctx())?
+                else {
+                    return Ok(());
+                };
+                let length_id = self.get_index_constant(length);
+                let id = self.id_gen.next();
+                (id, Instruction::type_array(id, element_id, length_id))
+            }
+            crate::TypeInner::Struct { ref members, .. } => {
+                let member_ids: Vec<Word> = members
+                    .iter()
+                    .map(|member| self.get_workgroup_type_id(member.ty))
+                    .collect();
+                let id = self.id_gen.next();
+                (id, Instruction::type_struct(id, &member_ids))
+            }
+            _ => return Ok(()),
+        };
+        instruction.to_words(&mut self.logical_layout.declarations);
+        self.lookup_type.insert(LookupType::WorkGroup(handle), id);
+        Ok(())
     }
 
     /// Write the necessary decorations for a struct member.
@@ -3648,8 +3716,18 @@ impl Writer {
         }
 
         // write all types
+        let workgroup_types = match self
+            .flags
+            .contains(WriterFlags::WORKGROUP_TYPES_WITHOUT_LAYOUT)
+        {
+            true => workgroup_types(ir_module),
+            false => crate::FastHashSet::default(),
+        };
         for (handle, _) in ir_module.types.iter() {
             self.write_type_declaration_arena(ir_module, handle)?;
+            if workgroup_types.contains(&handle) {
+                self.write_workgroup_type_declaration(ir_module, handle)?;
+            }
         }
 
         // write std140 layout compatible types required by uniforms

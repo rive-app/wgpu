@@ -154,7 +154,8 @@ impl SpirvOutParameters {
         debug_info: Option<naga::back::spv::DebugInfo<'a>>,
     ) -> naga::back::spv::Options<'a> {
         use naga::back::spv;
-        let mut flags = spv::WriterFlags::LABEL_VARYINGS;
+        let mut flags =
+            spv::WriterFlags::LABEL_VARYINGS | spv::WriterFlags::WORKGROUP_TYPES_WITHOUT_LAYOUT;
         flags.set(spv::WriterFlags::DEBUG, self.debug);
         flags.set(
             spv::WriterFlags::ADJUST_COORDINATE_SPACE,

@@ -589,6 +589,10 @@ enum LocalType {
 #[derive(Debug, PartialEq, Hash, Eq, Copy, Clone)]
 enum LookupType {
     Handle(Handle<crate::Type>),
+    /// The array or struct `Handle` names, declared again without layout
+    /// decorations for workgroup memory. See
+    /// [`Writer::write_workgroup_type_declaration`].
+    WorkGroup(Handle<crate::Type>),
     Local(LocalType),
 }
 
@@ -1058,6 +1062,22 @@ bitflags::bitflags! {
         /// Note: VK_KHR_shader_non_semantic_info must be enabled. This will have no
         /// effect if `options.trace_ray_argument_validation` is set to false.
         const PRINT_ON_TRACE_RAYS_FAIL = 0x40;
+
+        /// Declare the arrays and structs of workgroup variables a second
+        /// time, without layout decorations, which Vulkan forbids in workgroup
+        /// memory (`VUID-StandaloneSpirv-None-10684`).
+        ///
+        /// An array or struct loaded from workgroup memory or stored to it,
+        /// whether a whole variable or an element or member of one, is then
+        /// rebuilt part by part. Leave this off for SPIR-V that SPIRV-Cross is
+        /// to write as HLSL, which cannot store a rebuilt array into a buffer.
+        ///
+        /// With it on, copying an array of over 65532 elements, or a type
+        /// nested over 255 levels deep, to or from workgroup memory whole is
+        /// an error. It does nothing in a module with a mesh stage, and
+        /// nothing for `Private` and `Function` variables, which the same
+        /// rule covers from SPIR-V 1.5.
+        const WORKGROUP_TYPES_WITHOUT_LAYOUT = 0x80;
     }
 }
 
@@ -1142,7 +1162,8 @@ impl Default for Options<'_> {
     fn default() -> Self {
         let mut flags = WriterFlags::ADJUST_COORDINATE_SPACE
             | WriterFlags::LABEL_VARYINGS
-            | WriterFlags::CLAMP_FRAG_DEPTH;
+            | WriterFlags::CLAMP_FRAG_DEPTH
+            | WriterFlags::WORKGROUP_TYPES_WITHOUT_LAYOUT;
         if cfg!(debug_assertions) {
             flags |= WriterFlags::DEBUG;
         }

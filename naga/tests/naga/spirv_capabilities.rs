@@ -358,3 +358,60 @@ fn f16_io_polyfill_codegen() {
         "Expected 4 OpFConvert instructions for polyfilled I/O"
     );
 }
+
+/// What the SPIR-V writer makes of `source` with its default options.
+fn write_with_defaults(source: &str) -> Result<(), naga::back::spv::Error> {
+    use naga::back::spv;
+    use naga::valid;
+
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+        .validate(&module)
+        .unwrap();
+    let mut words = vec![];
+    spv::Writer::new(&spv::Options::default())
+        .unwrap()
+        .write(&module, &info, None, &None, &mut words)
+}
+
+/// A whole copy to or from workgroup memory is one `OpCompositeConstruct`,
+/// which holds 65532 elements.
+#[test]
+fn workgroup_array_copied_whole_has_a_longest_length() {
+    let write = |length: u32| {
+        write_with_defaults(&format!(
+            "var<workgroup> big: array<u32, {length}>;
+            @compute @workgroup_size(1)
+            fn main() {{ big = array<u32, {length}>(); }}"
+        ))
+    };
+    assert!(write(65532).is_ok());
+    assert!(matches!(
+        write(65533),
+        Err(naga::back::spv::Error::FeatureNotImplemented(_))
+    ));
+}
+
+/// A whole copy takes each scalar out with one `OpCompositeExtract`, which
+/// takes 255 indices.
+#[test]
+fn workgroup_type_copied_whole_has_a_deepest_nesting() {
+    let write = |depth: u32| {
+        let mut source = String::from("alias T0 = u32;\n");
+        for level in 1..=depth {
+            source += &format!("alias T{level} = array<T{}, 1>;\n", level - 1);
+        }
+        source += &format!(
+            "var<workgroup> one: T{depth};
+            var<workgroup> other: T{depth};
+            @compute @workgroup_size(1)
+            fn main() {{ other = one; }}"
+        );
+        write_with_defaults(&source)
+    };
+    assert!(write(255).is_ok());
+    assert!(matches!(
+        write(256),
+        Err(naga::back::spv::Error::FeatureNotImplemented(_))
+    ));
+}

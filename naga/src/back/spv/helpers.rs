@@ -96,6 +96,33 @@ impl crate::AddressSpace {
     }
 }
 
+/// The types workgroup variables are made of: each variable's own, and the
+/// element and member types under it. None in a module with a mesh stage,
+/// whose writer names the types of that stage's output variable directly.
+pub(super) fn workgroup_types(module: &crate::Module) -> crate::FastHashSet<Handle<crate::Type>> {
+    let mut found = crate::FastHashSet::default();
+    if (module.entry_points.iter()).any(|entry| entry.mesh_info.is_some()) {
+        return found;
+    }
+    let mut pending: Vec<_> = (module.global_variables.iter())
+        .filter(|&(_, var)| var.space == crate::AddressSpace::WorkGroup)
+        .map(|(_, var)| var.ty)
+        .collect();
+    while let Some(ty) = pending.pop() {
+        if !found.insert(ty) {
+            continue;
+        }
+        match module.types[ty].inner {
+            crate::TypeInner::Array { base, .. } => pending.push(base),
+            crate::TypeInner::Struct { ref members, .. } => {
+                pending.extend(members.iter().map(|member| member.ty));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Return true if the global requires a type decorated with `Block`.
 ///
 /// See [`back::spv::GlobalVariable`] for details.
