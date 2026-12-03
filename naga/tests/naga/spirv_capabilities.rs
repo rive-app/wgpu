@@ -359,59 +359,112 @@ fn f16_io_polyfill_codegen() {
     );
 }
 
-/// What the SPIR-V writer makes of `source` with its default options.
-fn write_with_defaults(source: &str) -> Result<(), naga::back::spv::Error> {
+/// What the SPIR-V writer says of storing a zero `ty` to a workgroup variable
+/// whole and of loading it back whole, with its default options.
+fn copy_through_workgroup(declarations: &str, ty: &str) -> [Result<(), &'static str>; 2] {
     use naga::back::spv;
     use naga::valid;
 
-    let module = naga::front::wgsl::parse_str(source).unwrap();
-    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
-        .validate(&module)
-        .unwrap();
-    let mut words = vec![];
-    spv::Writer::new(&spv::Options::default())
-        .unwrap()
-        .write(&module, &info, None, &None, &mut words)
+    [format!("big = {ty}();"), String::from("let all = big;")].map(|body| {
+        let source = format!(
+            "{declarations}
+            var<workgroup> big: {ty};
+            @compute @workgroup_size(1)
+            fn main() {{ {body} }}"
+        );
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let mut words = vec![];
+        match spv::Writer::new(&spv::Options::default())
+            .unwrap()
+            .write(&module, &info, None, &None, &mut words)
+        {
+            Ok(()) => Ok(()),
+            Err(spv::Error::FeatureNotImplemented(what)) => Err(what),
+            Err(other) => panic!("{other}"),
+        }
+    })
 }
 
-/// A whole copy to or from workgroup memory is one `OpCompositeConstruct`,
-/// which holds 65532 elements.
+/// Asserts what [`copy_through_workgroup`] says of each type, declarations
+/// first: that both copies fit, or the text both refusals hold.
+fn assert_copies(cases: &[(&str, &str, Option<&str>)]) {
+    for &(declarations, ty, refusal) in cases {
+        for said in copy_through_workgroup(declarations, ty) {
+            match refusal {
+                None => assert_eq!(said, Ok(()), "{ty}"),
+                Some(text) => assert!(said.is_err_and(|what| what.contains(text)), "{ty}"),
+            }
+        }
+    }
+}
+
+/// A whole copy to or from workgroup memory may write what an array of 65532
+/// scalars does, and a value costs more the deeper it nests.
 #[test]
-fn workgroup_array_copied_whole_has_a_longest_length() {
-    let write = |length: u32| {
-        write_with_defaults(&format!(
-            "var<workgroup> big: array<u32, {length}>;
-            @compute @workgroup_size(1)
-            fn main() {{ big = array<u32, {length}>(); }}"
-        ))
-    };
-    assert!(write(65532).is_ok());
-    assert!(matches!(
-        write(65533),
-        Err(naga::back::spv::Error::FeatureNotImplemented(_))
-    ));
+fn workgroup_copy_has_a_most_size() {
+    const TOO_BIG: Option<&str> = Some("65532 scalars");
+    let pair = "struct Pair { a: u32, b: u32 }";
+    assert_copies(&[
+        ("", "array<u32, 65532>", None),
+        ("", "array<u32, 65533>", TOO_BIG),
+        ("", "array<array<u32, 2>, 21844>", None),
+        ("", "array<array<u32, 2>, 21845>", TOO_BIG),
+        (pair, "array<Pair, 21844>", None),
+        (pair, "array<Pair, 21845>", TOO_BIG),
+        ("", "array<array<array<u32, 1>, 1>, 24574>", None),
+        ("", "array<array<array<u32, 1>, 1>, 24575>", TOO_BIG),
+        ("", "array<array<u32, 16384>, 16384>", TOO_BIG),
+        // The limit to the word, then one word over it.
+        (
+            "struct Wrap { a: array<u32, 56168>, b: u32, c: u32 }",
+            "Wrap",
+            None,
+        ),
+        (
+            "struct Wrap { a: array<u32, 56164>, b: array<u32, 1>,
+                c: u32, d: u32, e: u32, f: u32, g: u32 }",
+            "Wrap",
+            TOO_BIG,
+        ),
+        // Sizes that pass 32 bits as a product, as a sum and as a member's.
+        ("", "array<bool, 715827883>", TOO_BIG),
+        (
+            "struct Sum { a: array<bool, 306783377>, b: array<bool, 306783378> }",
+            "Sum",
+            TOO_BIG,
+        ),
+        ("struct One { a: array<bool, 613566756> }", "One", TOO_BIG),
+    ]);
 }
 
 /// A whole copy takes each scalar out with one `OpCompositeExtract`, which
 /// takes 255 indices.
 #[test]
-fn workgroup_type_copied_whole_has_a_deepest_nesting() {
-    let write = |depth: u32| {
-        let mut source = String::from("alias T0 = u32;\n");
-        for level in 1..=depth {
-            source += &format!("alias T{level} = array<T{}, 1>;\n", level - 1);
-        }
-        source += &format!(
-            "var<workgroup> one: T{depth};
-            var<workgroup> other: T{depth};
-            @compute @workgroup_size(1)
-            fn main() {{ other = one; }}"
-        );
-        write_with_defaults(&source)
+fn workgroup_copy_has_a_deepest_nesting() {
+    const TOO_DEEP: Option<&str> = Some("255 levels deep");
+    // `T{n}` holds a `u32` n levels down, in arrays of one or structs of one.
+    let chain = |structs: bool| {
+        (1..=256).fold(String::from("alias T0 = u32;\n"), |chain, level| {
+            let inner = level - 1;
+            chain
+                + &match structs {
+                    true => format!("struct T{level} {{ m: T{inner} }}\n"),
+                    false => format!("alias T{level} = array<T{inner}, 1>;\n"),
+                }
+        })
     };
-    assert!(write(255).is_ok());
-    assert!(matches!(
-        write(256),
-        Err(naga::back::spv::Error::FeatureNotImplemented(_))
-    ));
+    let (arrays, structs) = (chain(false), chain(true));
+    let deep_first = format!("{arrays}struct Two {{ a: T255, b: u32 }}");
+    let deep_last = format!("{arrays}struct Two {{ a: u32, b: T255 }}");
+    assert_copies(&[
+        (&arrays, "T255", None),
+        (&arrays, "T256", TOO_DEEP),
+        (&structs, "T255", None),
+        (&structs, "T256", TOO_DEEP),
+        (&deep_first, "Two", TOO_DEEP),
+        (&deep_last, "Two", TOO_DEEP),
+    ]);
 }

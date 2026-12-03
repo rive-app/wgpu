@@ -10,8 +10,8 @@ use super::{
     Block, BlockContext, CachedConstant, CachedExpressions, CooperativeType, DebugInfo,
     EntryPointContext, Error, Function, FunctionArgument, GlobalVariable, IdGenerator, Instruction,
     LocalImageType, LocalType, LocalVariable, LogicalLayout, LookupFunctionType, LookupType,
-    NumericType, Options, PhysicalLayout, PipelineOptions, ResultMember, Writer, WriterFlags,
-    BITS_PER_BYTE,
+    NumericType, Options, PhysicalLayout, PipelineOptions, ResultMember, WorkgroupCopy, Writer,
+    WriterFlags, BITS_PER_BYTE,
 };
 use crate::{
     arena::{Handle, HandleVec, UniqueArena},
@@ -100,6 +100,7 @@ impl Writer {
             void_type,
             tuple_of_u32s_ty_id: None,
             lookup_type: crate::FastHashMap::default(),
+            workgroup_copies: crate::FastHashMap::default(),
             lookup_function: crate::FastHashMap::default(),
             private_copies: crate::FastHashMap::default(),
             lookup_function_type: crate::FastHashMap::default(),
@@ -200,6 +201,7 @@ impl Writer {
             debugs: take(&mut self.debugs).reclaim(),
             annotations: take(&mut self.annotations).reclaim(),
             lookup_type: take(&mut self.lookup_type).reclaim(),
+            workgroup_copies: take(&mut self.workgroup_copies).reclaim(),
             lookup_function: take(&mut self.lookup_function).reclaim(),
             private_copies: take(&mut self.private_copies).reclaim(),
             lookup_function_type: take(&mut self.lookup_function_type).reclaim(),
@@ -338,6 +340,14 @@ impl Writer {
         match self.lookup_type.get(&LookupType::WorkGroup(handle)) {
             Some(&id) => id,
             None => self.get_handle_type_id(handle),
+        }
+    }
+
+    /// What copying a `handle` whole to or from workgroup memory writes.
+    pub(super) fn workgroup_copy(&self, handle: Handle<crate::Type>) -> WorkgroupCopy {
+        match self.workgroup_copies.get(&handle) {
+            Some(&copy) => copy,
+            None => WorkgroupCopy::VALUE,
         }
     }
 
@@ -3513,7 +3523,7 @@ impl Writer {
         module: &crate::Module,
         handle: Handle<crate::Type>,
     ) -> Result<(), Error> {
-        let (id, instruction) = match module.types[handle].inner {
+        let (id, instruction, copy) = match module.types[handle].inner {
             crate::TypeInner::Array { base, size, .. } => {
                 let element_id = self.get_workgroup_type_id(base);
                 // Workgroup memory holds no runtime sized array.
@@ -3523,7 +3533,12 @@ impl Writer {
                 };
                 let length_id = self.get_index_constant(length);
                 let id = self.id_gen.next();
-                (id, Instruction::type_array(id, element_id, length_id))
+                let elements = core::iter::once((length, self.workgroup_copy(base)));
+                (
+                    id,
+                    Instruction::type_array(id, element_id, length_id),
+                    WorkgroupCopy::composite(elements),
+                )
             }
             crate::TypeInner::Struct { ref members, .. } => {
                 let member_ids: Vec<Word> = members
@@ -3531,12 +3546,18 @@ impl Writer {
                     .map(|member| self.get_workgroup_type_id(member.ty))
                     .collect();
                 let id = self.id_gen.next();
-                (id, Instruction::type_struct(id, &member_ids))
+                let members = (members.iter()).map(|member| (1, self.workgroup_copy(member.ty)));
+                (
+                    id,
+                    Instruction::type_struct(id, &member_ids),
+                    WorkgroupCopy::composite(members),
+                )
             }
             _ => return Ok(()),
         };
         instruction.to_words(&mut self.logical_layout.declarations);
         self.lookup_type.insert(LookupType::WorkGroup(handle), id);
+        self.workgroup_copies.insert(handle, copy);
         Ok(())
     }
 

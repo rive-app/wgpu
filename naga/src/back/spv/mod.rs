@@ -596,6 +596,50 @@ enum LookupType {
     Local(LocalType),
 }
 
+/// What copying an array or struct whole to or from workgroup memory writes,
+/// worked out once for each type so that a copy can be refused unwritten.
+#[derive(Clone, Copy)]
+struct WorkgroupCopy {
+    /// The SPIR-V words of the copy.
+    words: u32,
+    /// The scalars, vectors and matrices taken out one by one.
+    parts: u32,
+    /// The indices that reach the deepest of them.
+    depth: u32,
+}
+
+impl WorkgroupCopy {
+    /// The most words: what an array of 65532 scalars takes. Past it an
+    /// `OpCompositeConstruct` could outgrow an instruction's 65535 words.
+    const MAX_WORDS: u32 = 3 + 6 * 65532;
+    /// `OpCompositeExtract` takes 255 indices.
+    const MAX_DEPTH: u32 = 255;
+
+    /// Of a scalar, vector or matrix: one `OpCompositeExtract`.
+    const VALUE: Self = Self {
+        words: 4,
+        parts: 1,
+        depth: 0,
+    };
+
+    /// Of an array or struct, from each kind of child and how many it has.
+    fn composite(children: impl Iterator<Item = (u32, Self)>) -> Self {
+        let mut copy = Self {
+            words: 3,
+            parts: 0,
+            depth: 0,
+        };
+        for (count, child) in children {
+            // A child is an operand here and an index more to each part under it.
+            let each = child.words.saturating_add(child.parts).saturating_add(1);
+            copy.words = copy.words.saturating_add(count.saturating_mul(each));
+            copy.parts = copy.parts.saturating_add(count.saturating_mul(child.parts));
+            copy.depth = copy.depth.max(child.depth.saturating_add(1));
+        }
+        copy
+    }
+}
+
 impl From<LocalType> for LookupType {
     fn from(local: LocalType) -> Self {
         Self::Local(local)
@@ -971,6 +1015,8 @@ pub struct Writer {
     tuple_of_u32s_ty_id: Option<Word>,
     //TODO: convert most of these into vectors, addressable by handle indices
     lookup_type: crate::FastHashMap<LookupType, Word>,
+    /// By each type that has a [`LookupType::WorkGroup`] declaration.
+    workgroup_copies: crate::FastHashMap<Handle<crate::Type>, WorkgroupCopy>,
     lookup_function: crate::FastHashMap<Handle<crate::Function>, Word>,
     /// Each written function's [`Function::private_copies`], by its id.
     private_copies: crate::FastHashMap<Word, crate::FastIndexSet<Word>>,
@@ -1072,11 +1118,11 @@ bitflags::bitflags! {
         /// rebuilt part by part. Leave this off for SPIR-V that SPIRV-Cross is
         /// to write as HLSL, which cannot store a rebuilt array into a buffer.
         ///
-        /// With it on, copying an array of over 65532 elements, or a type
-        /// nested over 255 levels deep, to or from workgroup memory whole is
-        /// an error. It does nothing in a module with a mesh stage, and
-        /// nothing for `Private` and `Function` variables, which the same
-        /// rule covers from SPIR-V 1.5.
+        /// With it on, copying more to or from workgroup memory whole than an
+        /// array of 65532 scalars, where nesting adds to what a value costs,
+        /// or a type nested over 255 levels deep, is an error. It does nothing
+        /// in a module with a mesh stage, and nothing for `Private` and
+        /// `Function` variables, which the same rule covers from SPIR-V 1.5.
         const WORKGROUP_TYPES_WITHOUT_LAYOUT = 0x80;
     }
 }

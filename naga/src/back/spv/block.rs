@@ -10,7 +10,7 @@ use spirv::Word;
 use super::{
     helpers::map_storage_class, index::BoundsCheckResult, selection::Selection, Block,
     BlockContext, Dimension, Error, IdGenerator, Instruction, LocalType, LookupType, NumericType,
-    ResultMember, WrappedFunction, Writer, WriterFlags,
+    ResultMember, WorkgroupCopy, WrappedFunction, Writer, WriterFlags,
 };
 use crate::{
     arena::Handle, back::spv::helpers::is_uniform_matcx2_struct_member_access,
@@ -2986,9 +2986,7 @@ impl BlockContext<'_> {
                     block,
                 ),
                 None => match workgroup_type {
-                    Some(ty) => {
-                        self.write_workgroup_conversion(ty, load_id, &mut Vec::new(), false, block)
-                    }
+                    Some(ty) => self.write_workgroup_conversion(ty, load_id, false, block),
                     None => Ok(load_id),
                 },
             }
@@ -3014,13 +3012,35 @@ impl BlockContext<'_> {
         }
     }
 
-    /// Rebuilds the part of `value` at `path`, a `ty`, as workgroup memory's
-    /// declaration of that type, or back from it: SPIR-V has no conversion
-    /// between two declarations of one type before `OpCopyLogical` in 1.4.
-    /// Only what both declare alike is taken out of `value`, since SPIRV-Cross
-    /// writes no Metal for an array taken whole out of a struct with a layout.
-    /// That is six words for each scalar of an array copied whole.
+    /// Rebuilds `value`, a `ty`, as workgroup memory's declaration of that
+    /// type, or back from it: SPIR-V has no conversion between two
+    /// declarations of one type before `OpCopyLogical` in 1.4.
     fn write_workgroup_conversion(
+        &mut self,
+        ty: Handle<crate::Type>,
+        value: Word,
+        to_workgroup: bool,
+        block: &mut Block,
+    ) -> Result<Word, Error> {
+        let copy = self.writer.workgroup_copy(ty);
+        if copy.depth > WorkgroupCopy::MAX_DEPTH {
+            return Err(Error::FeatureNotImplemented(
+                "copying a type nested over 255 levels deep to or from workgroup memory whole",
+            ));
+        }
+        if copy.words > WorkgroupCopy::MAX_WORDS {
+            return Err(Error::FeatureNotImplemented(
+                "copying more to or from workgroup memory whole than an array of 65532 scalars",
+            ));
+        }
+        self.write_workgroup_part(ty, value, &mut Vec::new(), to_workgroup, block)
+    }
+
+    /// Rebuilds the part of `value` at `path`, a `ty`. Only what both
+    /// declarations of a type declare alike is taken out of `value`, since
+    /// SPIRV-Cross writes no Metal for an array taken whole out of a struct
+    /// with a layout. That is six words for each scalar of an array.
+    fn write_workgroup_part(
         &mut self,
         ty: Handle<crate::Type>,
         value: Word,
@@ -3033,12 +3053,6 @@ impl BlockContext<'_> {
         if plain_id == workgroup_id {
             if path.is_empty() {
                 return Ok(value);
-            }
-            // One instruction takes 255 indices.
-            if path.len() > 255 {
-                return Err(Error::FeatureNotImplemented(
-                    "copying a type nested over 255 levels deep to or from workgroup memory whole",
-                ));
             }
             let id = self.gen_id();
             block
@@ -3053,13 +3067,6 @@ impl BlockContext<'_> {
                 else {
                     unreachable!("only arrays of a known length are declared again")
                 };
-                // One instruction holds 65535 words, three of them not the
-                // elements. A struct has far fewer members.
-                if length > 0xFFFF - 3 {
-                    return Err(Error::FeatureNotImplemented(
-                        "copying an array of over 65532 elements to or from workgroup memory whole",
-                    ));
-                }
                 alloc::vec![base; length as usize]
             }
             crate::TypeInner::Struct { ref members, .. } => {
@@ -3070,13 +3077,7 @@ impl BlockContext<'_> {
         let mut part_ids = Vec::with_capacity(parts.len());
         for (index, part) in parts.into_iter().enumerate() {
             path.push(index as u32);
-            part_ids.push(self.write_workgroup_conversion(
-                part,
-                value,
-                path,
-                to_workgroup,
-                block,
-            )?);
+            part_ids.push(self.write_workgroup_part(part, value, path, to_workgroup, block)?);
             path.pop();
         }
         let id = self.gen_id();
@@ -4115,7 +4116,6 @@ impl BlockContext<'_> {
                         Some(ty) => self.write_workgroup_conversion(
                             ty,
                             self.cached[value],
-                            &mut Vec::new(),
                             true,
                             &mut block,
                         )?,
