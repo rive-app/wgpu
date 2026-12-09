@@ -1,0 +1,5 @@
+targets = "SPIRV | METAL | HLSL | WGSL | GLSL"
+
+[glsl]
+version.Desktop = 430
+writer_flags = ""

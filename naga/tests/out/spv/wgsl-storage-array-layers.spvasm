@@ -1,0 +1,53 @@
+; SPIR-V
+; Version: 1.1
+; Generator: rspirv
+; Bound: 36
+OpCapability Shader
+OpCapability ImageQuery
+%1 = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %11 "main"
+OpExecutionMode %11 LocalSize 1 1 1
+OpDecorate %6 NonReadable
+OpDecorate %6 DescriptorSet 0
+OpDecorate %6 Binding 0
+OpDecorate %8 DescriptorSet 0
+OpDecorate %8 Binding 1
+%2 = OpTypeVoid
+%4 = OpTypeFloat 32
+%3 = OpTypeImage %4 2D 0 1 0 2 Rgba8
+%5 = OpTypeImage %4 2D 0 1 0 1 Unknown
+%7 = OpTypePointer UniformConstant %3
+%6 = OpVariable  %7  UniformConstant
+%9 = OpTypePointer UniformConstant %5
+%8 = OpVariable  %9  UniformConstant
+%12 = OpTypeFunction %2
+%15 = OpTypeInt 32 1
+%16 = OpConstant  %15  0
+%17 = OpTypeVector %15 2
+%18 = OpConstantComposite  %17  %16 %16
+%19 = OpTypeInt 32 0
+%20 = OpConstant  %19  1
+%21 = OpConstant  %4  1
+%22 = OpTypeVector %4 4
+%23 = OpConstantComposite  %22  %21 %21 %21 %21
+%25 = OpTypeVector %19 3
+%29 = OpConstant  %19  0
+%34 = OpTypeVector %15 3
+%11 = OpFunction  %2  None %12
+%10 = OpLabel
+%13 = OpLoad  %3  %6
+%14 = OpLoad  %5  %8
+OpBranch %24
+%24 = OpLabel
+%26 = OpImageQuerySize  %25  %13
+%27 = OpCompositeExtract  %19  %26 2
+%28 = OpImageQuerySizeLod  %25  %14 %29
+%30 = OpCompositeExtract  %19  %28 2
+%31 = OpIAdd  %19  %27 %30
+%32 = OpISub  %19  %31 %20
+%33 = OpBitcast  %15  %32
+%35 = OpCompositeConstruct  %34  %18 %33
+OpImageWrite %13 %35 %23
+OpReturn
+OpFunctionEnd
