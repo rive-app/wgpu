@@ -1148,6 +1148,17 @@ impl BlockContext<'_> {
         self.writer
             .require_any("image queries", &[spirv::Capability::ImageQuery])?;
 
+        // Only a sampled image with one sample has levels to ask a size by.
+        let size_takes_level = !matches!(
+            class,
+            Ic::Sampled { multi: true, .. } | Ic::Depth { multi: true } | Ic::Storage { .. }
+        );
+        let size_query_op = if size_takes_level {
+            spirv::Op::ImageQuerySizeLod
+        } else {
+            spirv::Op::ImageQuerySize
+        };
+
         let id = match query {
             Iq::Size { level } => {
                 let dim_coords = match dim {
@@ -1172,24 +1183,17 @@ impl BlockContext<'_> {
 
                 let extended_size_type_id = self.get_numeric_type_id(vector_numeric_type);
 
-                let (query_op, level_id) = match class {
-                    Ic::Sampled { multi: true, .. }
-                    | Ic::Depth { multi: true }
-                    | Ic::Storage { .. } => (spirv::Op::ImageQuerySize, None),
-                    _ => {
-                        let level_id = match level {
-                            Some(expr) => self.cached[expr],
-                            None => self.get_index_constant(0),
-                        };
-                        (spirv::Op::ImageQuerySizeLod, Some(level_id))
-                    }
+                let level_id = match level {
+                    _ if !size_takes_level => None,
+                    Some(expr) => Some(self.cached[expr]),
+                    None => Some(self.get_index_constant(0)),
                 };
 
                 // The ID of the vector returned by SPIR-V, which contains the dimensions
                 // as well as the layer count.
                 let id_extended = self.gen_id();
                 let mut inst = Instruction::image_query(
-                    query_op,
+                    size_query_op,
                     extended_size_type_id,
                     id_extended,
                     image_id,
@@ -1240,21 +1244,14 @@ impl BlockContext<'_> {
                     size: vec_size,
                     scalar: crate::Scalar::U32,
                 });
-                // Only a sampled image with one sample has levels to ask by.
-                let query_op = match class {
-                    Ic::Sampled { multi: true, .. }
-                    | Ic::Depth { multi: true }
-                    | Ic::Storage { .. } => spirv::Op::ImageQuerySize,
-                    _ => spirv::Op::ImageQuerySizeLod,
-                };
                 let id_extended = self.gen_id();
                 let mut inst = Instruction::image_query(
-                    query_op,
+                    size_query_op,
                     extended_size_type_id,
                     id_extended,
                     image_id,
                 );
-                if query_op == spirv::Op::ImageQuerySizeLod {
+                if size_takes_level {
                     inst.add_operand(self.get_index_constant(0));
                 }
                 block.body.push(inst);
