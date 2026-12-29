@@ -11,7 +11,7 @@ struct Data {
     mat4x4 proj_inv;
     mat4x4 view;
 };
-layout(std140, binding = 0) uniform Data_block_0Vertex { Data _group_0_binding_0_vs; };
+layout(std140, binding = 0) uniform Data_block_0_0Vertex { Data _group_0_binding_0_vs; };
 
 layout(location = 0) smooth out vec3 _vs2fs_location0;
 

@@ -3,9 +3,9 @@
 #extension GL_ARB_shader_storage_buffer_object : require
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
-layout(std430) readonly buffer type_1_block_0Compute { float _group_0_binding_0_cs[64]; };
+layout(std430) readonly buffer type_1_block_0_0Compute { float _group_0_binding_0_cs[64]; };
 
-layout(std430) buffer type_2_block_1Compute { float _group_0_binding_1_cs[8]; };
+layout(std430) buffer type_2_block_0_1Compute { float _group_0_binding_1_cs[8]; };
 
 
 void main() {

@@ -8,7 +8,7 @@ const uint MOST = 4294967295u;
 
 uniform sampler2D _group_0_binding_0_cs;
 
-layout(std430) buffer type_4_block_0Compute { int _group_0_binding_1_cs; };
+layout(std430) buffer type_4_block_0_1Compute { int _group_0_binding_1_cs; };
 
 
 int f(int x) {

@@ -24,7 +24,7 @@ H PH[2];
 
 H ZH[2];
 
-layout(std140) uniform type_8_block_0Fragment { uint _group_0_binding_0_fs; };
+layout(std140) uniform type_8_block_0_0Fragment { uint _group_0_binding_0_fs; };
 
 layout(location = 0) out vec4 _fs2p_location0;
 

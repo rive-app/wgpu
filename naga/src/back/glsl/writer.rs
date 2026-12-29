@@ -876,23 +876,25 @@ impl<'a, W: Write> Writer<'a, W> {
     /// Write an interface block for a single Naga global.
     ///
     /// Write `block_name { members }`. Since `block_name` must be unique
-    /// between blocks and structs, we add `_block_ID` where `ID` is a
-    /// `IdGenerator` generated number. Write `members` in the same way we write
-    /// a struct's members.
+    /// between blocks and structs, we add `_block_GROUP_BINDING`, which names
+    /// a block the same in every entry point that reads it. A global without
+    /// a binding gets `_block_ID`, where `ID` is an `IdGenerator` generated
+    /// number. Write `members` in the same way we write a struct's members.
     fn write_interface_block(
         &mut self,
         handle: Handle<crate::GlobalVariable>,
         global: &crate::GlobalVariable,
     ) -> BackendResult {
-        // Write the block name, it's just the struct name appended with `_block_ID`
-        let ty_name = &self.names[&NameKey::Type(global.ty)];
-        let block_name = format!(
-            "{}_block_{}{:?}",
-            // avoid double underscores as they are reserved in GLSL
-            ty_name.trim_end_matches('_'),
-            self.block_id.generate(),
-            self.entry_point.stage,
-        );
+        // avoid double underscores as they are reserved in GLSL
+        let ty_name = self.names[&NameKey::Type(global.ty)].trim_end_matches('_');
+        let stage = self.entry_point.stage;
+        let block_name = match global.binding {
+            Some(ref binding) => format!(
+                "{ty_name}_block_{}_{}{stage:?}",
+                binding.group, binding.binding
+            ),
+            None => format!("{ty_name}_block_{}{stage:?}", self.block_id.generate()),
+        };
         write!(self.out, "{block_name} ")?;
         self.reflection_names_globals.insert(handle, block_name);
 

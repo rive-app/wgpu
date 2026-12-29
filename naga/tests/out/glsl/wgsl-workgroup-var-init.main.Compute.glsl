@@ -12,7 +12,7 @@ struct WStruct {
 };
 shared WStruct w_mem;
 
-layout(std430) buffer type_1_block_0Compute { uint _group_0_binding_0_cs[512]; };
+layout(std430) buffer type_1_block_0_0Compute { uint _group_0_binding_0_cs[512]; };
 
 
 void main() {

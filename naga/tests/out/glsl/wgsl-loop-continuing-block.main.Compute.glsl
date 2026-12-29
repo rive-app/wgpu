@@ -5,7 +5,7 @@ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
 uniform sampler2D _group_0_binding_0_cs;
 
-layout(std430) buffer type_4_block_0Compute { vec2 _group_0_binding_1_cs; };
+layout(std430) buffer type_4_block_0_1Compute { vec2 _group_0_binding_1_cs; };
 
 int counter = 0;
 

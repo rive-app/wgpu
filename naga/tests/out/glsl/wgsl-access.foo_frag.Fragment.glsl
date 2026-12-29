@@ -30,7 +30,7 @@ struct Outer {
     Inner om_nom_nom;
     uint thing;
 };
-layout(std430) buffer Bar_block_0Fragment {
+layout(std430) buffer Bar_block_0_0Fragment {
     mat4x3 _matrix;
     mat2x2 matrix_array[2];
     int atom;
@@ -39,7 +39,7 @@ layout(std430) buffer Bar_block_0Fragment {
     AlignedWrapper data[];
 } _group_0_binding_0_fs;
 
-layout(std430) buffer type_13_block_1Fragment { ivec2 _group_0_binding_2_fs; };
+layout(std430) buffer type_13_block_0_2Fragment { ivec2 _group_0_binding_2_fs; };
 
 layout(location = 0) out vec4 _fs2p_location0;
 

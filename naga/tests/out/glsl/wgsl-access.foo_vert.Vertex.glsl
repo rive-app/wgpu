@@ -32,7 +32,7 @@ struct Outer {
 };
 GlobalConst msl_padding_global_const = GlobalConst(0u, uvec3(0u, 0u, 0u), 0);
 
-layout(std430) buffer Bar_block_0Vertex {
+layout(std430) buffer Bar_block_0_0Vertex {
     mat4x3 _matrix;
     mat2x2 matrix_array[2];
     int atom;
@@ -41,11 +41,11 @@ layout(std430) buffer Bar_block_0Vertex {
     AlignedWrapper data[];
 } _group_0_binding_0_vs;
 
-layout(std140) uniform Baz_block_1Vertex { Baz _group_0_binding_1_vs; };
+layout(std140) uniform Baz_block_0_1Vertex { Baz _group_0_binding_1_vs; };
 
-layout(std430) buffer type_13_block_2Vertex { ivec2 _group_0_binding_2_vs; };
+layout(std430) buffer type_13_block_0_2Vertex { ivec2 _group_0_binding_2_vs; };
 
-layout(std140) uniform MatCx2InArray_block_3Vertex { MatCx2InArray _group_0_binding_3_vs; };
+layout(std140) uniform MatCx2InArray_block_0_3Vertex { MatCx2InArray _group_0_binding_3_vs; };
 
 
 void test_matrix_within_struct_accesses() {

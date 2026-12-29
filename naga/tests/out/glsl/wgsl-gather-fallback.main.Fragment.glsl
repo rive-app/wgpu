@@ -45,7 +45,7 @@ uniform highp sampler2DArrayShadow _group_0_binding_4_fs;
 
 uniform highp sampler2D _group_0_binding_7_fs;
 
-layout(std140) uniform type_7_block_0Fragment { vec4 _group_0_binding_8_fs; };
+layout(std140) uniform type_7_block_0_8Fragment { vec4 _group_0_binding_8_fs; };
 
 layout(location = 0) out vec4 _fs2p_location0;
 
