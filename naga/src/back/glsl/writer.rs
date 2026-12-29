@@ -895,6 +895,8 @@ impl<'a, W: Write> Writer<'a, W> {
             ),
             None => format!("{ty_name}_block_{}{stage:?}", self.block_id.generate()),
         };
+        // A struct may already have the name.
+        let block_name = self.namer.call(&block_name);
         write!(self.out, "{block_name} ")?;
         self.reflection_names_globals.insert(handle, block_name);
 
